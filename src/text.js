@@ -1,4 +1,4 @@
-// The wording of the two lines under "Playing Oh My Pi".
+// The wording of the two lines under "Playing OMP".
 const EFFORT = { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' };
 
 export function tokenText(n) {

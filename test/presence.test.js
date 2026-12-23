@@ -311,7 +311,7 @@ test('shows one status for many omp processes, sessions and subagents', async (t
     each.tell('main', 'emit', 'session_start');
   }
   await shows(/^Idle・\ds$/);
-  assert.equal(seen.activities[0].name, 'Oh My Pi');
+  assert.equal(seen.activities[0].name, 'OMP');
   assert.equal(seen.handshakes[0].client_id, CLIENT_ID);
   const pid = daemonPid();
 

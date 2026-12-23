@@ -3,7 +3,7 @@
 A plugin for [omp (Oh My Pi)](https://github.com/can1357/oh-my-pi) that shows what it is doing on your
 Discord profile:
 
-    Playing Oh My Pi
+    Playing OMP
     Opus 5.6 Extra・79.6K tokens
     Working・3.2K tokens
 

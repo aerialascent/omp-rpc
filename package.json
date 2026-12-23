@@ -1,6 +1,6 @@
 {
   "name": "omp-rpc",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Shows your omp (Oh My Pi) model, tokens and activity on your Discord profile",
   "type": "module",
   "license": "MIT",

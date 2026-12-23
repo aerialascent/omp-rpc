@@ -12,7 +12,7 @@ const SEND_GAP_MS = 1.5 * TICK_MS; // Discord allows 5 updates per 20 s, so send
 const LINGER_MS = 3 * TICK_MS; // Keeps the status up while omp restarts.
 const SILENT_MS = 15 * TICK_MS; // omp writes its file every few seconds. One that stopped is suspended or gone.
 const UNUSED_MS = 24 * 60 * 60_000;
-const NAME = 'Oh My Pi'; // Shown after "Playing", in place of the Discord application's own name.
+const NAME = 'OMP'; // Shown after "Playing", in place of the Discord application's own name.
 // assets/icon.png. Discord fetches it by link, so nothing has to be uploaded.
 const ICON = 'https://raw.githubusercontent.com/aerialascent/omp-rpc/main/assets/icon.png';
 

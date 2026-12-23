@@ -24,7 +24,8 @@ disappears when they all end, or after a day without activity.
 
 ## Install
 
-You need omp and the Discord desktop app, both on the same computer.
+You need omp and the Discord desktop app, both on the same computer. It works on macOS, Windows and Linux,
+and is tested with omp 19.2.1 and 19.8.11.
 
 1. Create an application at <https://discord.com/developers/applications>. Any name works, because the
    plugin sets the one Discord shows.

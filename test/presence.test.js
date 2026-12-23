@@ -4,7 +4,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fork, spawn } from 'node:child_process';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { modelName } from '../src/model.js';
 import { readJson } from '../src/state.js';
 import { detailsText, stateText, tokenText } from '../src/text.js';
@@ -68,13 +68,12 @@ function fakeDiscord(dir) {
     head.writeInt32LE(body.length, 4);
     sockets.forEach((s) => s.end(Buffer.concat([head, body])));
   };
-  return { seen, drop, stop: () => new Promise((resolve) => { server.close(resolve); sockets.forEach((s) => s.destroy()); }) };
+  return { seen, drop, stop: () => new Promise((resolve) => { server.listening ? server.close(resolve) : resolve(); sockets.forEach((s) => s.destroy()); }) };
 }
 
-// A data folder, a Discord and as many omp processes as a test needs.
-const cleanups = [];
-after(() => Promise.all(cleanups.map((stop) => stop())));
-async function world() {
+// A data folder, a Discord and as many omp processes as a test needs. All of it stops with the test,
+// because Windows has only one address for Discord.
+async function world(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'or-'));
   const dataDir = path.join(dir, 'data');
   const discord = fakeDiscord(dir);
@@ -88,15 +87,17 @@ async function world() {
     await new Promise((resolve) => child.once('message', resolve));
     return Object.assign(child, { tell: (...message) => child.send(message) });
   };
-  const stop = async () => {
+  const daemonPid = () => readJson(path.join(dataDir, 'daemon.lock'))?.pid;
+  t.after(async () => {
     processes.forEach((child) => child.kill('SIGKILL'));
+    try {
+      process.kill(daemonPid(), 'SIGKILL');
+    } catch {} // It has exited already.
     await discord.stop();
-  };
-  cleanups.push(stop);
+  });
   return {
-    dir, dataDir, discord, omp, state, stop,
+    dir, dataDir, discord, omp, state, daemonPid,
     seen: discord.seen,
-    daemonPid: () => readJson(path.join(dataDir, 'daemon.lock'))?.pid,
     shows: (text) => until(() => (text instanceof RegExp ? text.test(state() ?? '') : state() === text), () => `"${text}", still "${state()}"`),
   };
 }
@@ -302,8 +303,8 @@ test('an error in the plugin never reaches omp', () => {
   tracker.safely(() => tracker.beat());
 });
 
-test('shows one status for many omp processes, sessions and subagents', async () => {
-  const { omp, shows, seen, dataDir, daemonPid } = await world();
+test('shows one status for many omp processes, sessions and subagents', async (t) => {
+  const { omp, shows, seen, dataDir, daemonPid } = await world(t);
   const [a, b, c] = await Promise.all([omp(), omp(), omp()]); // Three windows opened at the same time.
   for (const each of [a, b, c]) {
     each.tell('main', 'new', { file: '/s/x.jsonl', sessionId: String(each.pid) });
@@ -348,8 +349,8 @@ test('shows one status for many omp processes, sessions and subagents', async ()
   assert.deepEqual(fs.readdirSync(path.join(dataDir, 'sessions')), []);
 });
 
-test('keeps within the update limit of Discord', async () => {
-  const { omp, shows, seen } = await world();
+test('keeps within the update limit of Discord', async (t) => {
+  const { omp, shows, seen } = await world(t);
   const a = await omp();
   a.tell('main', 'new', { file: '/s/a.jsonl' });
   a.tell('main', 'emit', 'agent_start');
@@ -362,8 +363,8 @@ test('keeps within the update limit of Discord', async () => {
   assert.ok(gaps.every((gap) => gap >= 1.4 * TICK_MS), `sent too quickly: ${gaps}`);
 });
 
-test('comes back after Discord restarts or loses its connection', async () => {
-  const { omp, shows, seen, discord, dir } = await world();
+test('comes back after Discord restarts or loses its connection', async (t) => {
+  const { omp, shows, seen, discord, dir } = await world(t);
   const a = await omp();
   a.tell('main', 'new', { file: '/s/a.jsonl' });
   a.tell('main', 'emit', 'agent_start');
@@ -374,13 +375,13 @@ test('comes back after Discord restarts or loses its connection', async () => {
   await discord.stop();
   await wait(4 * TICK_MS);
   const again = fakeDiscord(dir);
-  cleanups.push(again.stop);
+  t.after(again.stop);
   await until(() => again.seen.activities.length, 'the status to return after a restart');
   assert.equal(again.seen.activities[0].timestamps.start, seen.activities[0].timestamps.start, 'the timer goes on');
 });
 
-test('replaces a presence process that died, and an older version of it', async () => {
-  const { omp, shows, seen, daemonPid, dataDir } = await world();
+test('replaces a presence process that died, and an older version of it', async (t) => {
+  const { omp, shows, seen, daemonPid, dataDir } = await world(t);
   const a = await omp();
   a.tell('main', 'new', { file: '/s/a.jsonl' });
   a.tell('main', 'emit', 'session_start');
@@ -393,7 +394,7 @@ test('replaces a presence process that died, and an older version of it', async 
   const old = path.join(dataDir, 'daemon.lock');
   process.kill(second, 'SIGKILL');
   const stand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)']); // Alive, with a fresh lock.
-  cleanups.push(() => stand.kill());
+  t.after(() => stand.kill());
   fs.writeFileSync(old, JSON.stringify({ pid: stand.pid, version: '99.0.0' }));
   await wait(400);
   assert.equal(daemonPid(), stand.pid, 'a newer version stays');
@@ -402,8 +403,8 @@ test('replaces a presence process that died, and an older version of it', async 
   assert.equal(readJson(old).version, VERSION);
 });
 
-test('drops a suspended omp, but not everything after the computer sleeps', { skip: WINDOWS }, async () => {
-  const { omp, shows, seen, daemonPid } = await world();
+test('drops a suspended omp, but not everything after the computer sleeps', { skip: WINDOWS }, async (t) => {
+  const { omp, shows, seen, daemonPid } = await world(t);
   const [a, b] = [await omp(), await omp()];
   for (const each of [a, b]) {
     each.tell('main', 'new', { file: '/s/x.jsonl', sessionId: String(each.pid) });

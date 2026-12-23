@@ -1,0 +1,34 @@
+{
+  "name": "omp-rpc",
+  "version": "1.0.0",
+  "description": "Shows your omp (Oh My Pi) model, tokens and activity on your Discord profile",
+  "type": "module",
+  "license": "MIT",
+  "author": "aerialascent",
+  "homepage": "https://github.com/aerialascent/omp-rpc",
+  "repository": { "type": "git", "url": "git+https://github.com/aerialascent/omp-rpc.git" },
+  "keywords": ["omp-plugin", "oh-my-pi", "discord", "rich-presence"],
+  "files": ["src", "assets"],
+  "scripts": { "test": "node --test test/presence.test.js" },
+  "omp": {
+    "extensions": ["./src/extension.js"],
+    "settings": {
+      "client_id": {
+        "type": "string",
+        "description": "Application ID from discord.com/developers/applications",
+        "env": "OMP_RPC_CLIENT_ID"
+      },
+      "token_count": {
+        "type": "enum",
+        "values": ["session", "total", "context"],
+        "default": "session",
+        "description": "Number shown next to the model: session, total (adds cache reads) or context (what is in the context window)"
+      },
+      "show_custom_models": {
+        "type": "boolean",
+        "default": false,
+        "description": "Show the names of models omp does not ship with, instead of \"Custom model\""
+      }
+    }
+  }
+}

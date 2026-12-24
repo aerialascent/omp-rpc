@@ -4,8 +4,9 @@ import { Tracker } from '../src/tracker.js';
 const [dataDir, tickMs] = process.argv.slice(2);
 const tracker = new Tracker({ dataDir, beatMs: 100, graceMs: 200, tickMs });
 const sessions = {};
+let saved = 0;
 
-export function session(owner, { kind = 'main', id = 'Main', sessionId = id, file, model, effort = 'xhigh', entries = [], startedAt } = {}) {
+export function session(owner, { kind = 'main', id = 'Main', sessionId = id, file, model, effort = 'xhigh', entries = [] } = {}) {
   const handlers = {};
   const self = { sessionId, file, entries, idle: true, jobs: [], notes: [] };
   const ctx = {
@@ -18,7 +19,6 @@ export function session(owner, { kind = 'main', id = 'Main', sessionId = id, fil
       getSessionId: () => self.sessionId,
       getSessionFile: () => self.file,
       getEntries: () => [...self.entries],
-      getHeader: () => ({ type: 'session', timestamp: startedAt }),
     },
     isIdle: () => self.idle,
     getAsyncJobSnapshot: () => ({ running: self.jobs }),
@@ -30,14 +30,15 @@ export function session(owner, { kind = 'main', id = 'Main', sessionId = id, fil
     if (event === 'agent_end' && (!data.willContinue || data.awaitingAsyncWork)) self.idle = true;
     if (handlers[event]?.(data, ctx) !== undefined) throw new Error(`${event} must not change what omp does`);
   };
+  self.save = (entry) => self.entries.push({ id: `e${++saved}`, timestamp: new Date().toISOString(), ...entry });
   // 100 in, 900 to the cache, 5000 from the cache.
   self.reply = (output) => {
     const message = { role: 'assistant', usage: { input: 100, output, cacheWrite: 900, cacheRead: 5000 } };
     self.emit('message_end', { message }); // omp saves the message only after telling extensions.
-    self.entries.push({ type: 'message', message });
+    self.save({ type: 'message', message });
     self.emit('turn_end');
   };
-  self.taskResult = (input) => self.entries.push({ type: 'message', message: { role: 'toolResult', toolName: 'task', details: { usage: { input } } } });
+  self.taskResult = (input) => self.save({ type: 'message', message: { role: 'toolResult', toolName: 'task', details: { usage: { input } } } });
   self.set = (values) => Object.assign(self, values);
   return self;
 }

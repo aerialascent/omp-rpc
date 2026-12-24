@@ -112,6 +112,7 @@ function lone(options = {}) {
   return tracker;
 }
 const only = (tracker) => { const all = tracker.snapshot(); assert.equal(all.length, 1); return all[0]; };
+const tokens = (tracker) => { tracker.snapshot(); return tracker.usage.tokens(tracker.settings.tokenCount); };
 
 test('formats the two lines', () => {
   assert.equal(detailsText({ model: 'Opus 5.6', effort: 'xhigh', tokens: 79_600 }), 'Opus 5.6 Extra・79.6K tokens');
@@ -148,7 +149,7 @@ test('counts a session and its subagents without counting anything twice', () =>
   main.emit('session_start');
   main.emit('agent_start');
   main.reply(250);
-  assert.equal(only(tracker).tokens, 1250);
+  assert.equal(tokens(tracker), 1250);
   const worker = session(tracker, { kind: 'sub', id: 'W1', file: '/s/a/W1.jsonl' });
   worker.emit('session_start');
   worker.emit('agent_start');
@@ -156,59 +157,47 @@ test('counts a session and its subagents without counting anything twice', () =>
   const nested = session(tracker, { kind: 'sub', id: 'W1.N', file: '/s/a/W1/N.jsonl' });
   nested.emit('agent_start');
   nested.reply(50);
-  assert.deepEqual([only(tracker).tokens, only(tracker).turnTokens, only(tracker).subagents], [1250 + 1100 + 1050, 400, 2]);
+  assert.deepEqual([tokens(tracker), only(tracker).turnTokens, only(tracker).subagents], [1250 + 1100 + 1050, 400, 2]);
   nested.emit('agent_end');
   worker.emit('agent_end');
   worker.emit('session_shutdown');
   main.taskResult(2150); // The same tokens, as omp reports them to the main session.
-  assert.deepEqual([only(tracker).tokens, only(tracker).subagents], [3400, 0]);
+  assert.deepEqual([tokens(tracker), only(tracker).subagents], [3400, 0]);
   main.taskResult(7850); // A subagent this process never saw.
-  assert.equal(only(tracker).tokens, 1250 + 10_000);
-  main.entries.push({ type: 'model_usage', usage: { input: 5 } });
-  assert.equal(only(tracker).tokens, 1255 + 10_000);
+  assert.equal(tokens(tracker), 1250 + 10_000);
+  main.save({ type: 'model_usage', usage: { input: 5 } });
+  assert.equal(tokens(tracker), 1255 + 10_000);
   tracker.settings.tokenCount = 'context';
   assert.equal(only(tracker).tokens, 4321);
   tracker.settings.tokenCount = 'total';
-  assert.equal(only(tracker).tokens, 1255 + 5000 + 12_150);
+  assert.equal(tokens(tracker), 1255 + 5000 + 12_150);
 });
 
-test('does not count the conversation again that a background fork starts with', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'or-'));
-  const reply = (timestamp) => ({ type: 'message', timestamp, message: { role: 'assistant', usage: { input: 50, output: 50 } } });
-  const [before, startedAt, later] = ['2026-01-01T10:00:00.000Z', '2026-01-01T11:00:00.000Z', '2026-01-01T12:00:00.000Z'];
+test('adds up all sessions since the start, without what copies and resumed sessions bring along', () => {
   const tracker = lone();
-  const main = session(tracker, { file: path.join(dir, 'a.jsonl'), entries: [reply(before)], startedAt: before });
+  const reply = (id, output, at = Date.now() + 1000) => ({ type: 'message', id, timestamp: new Date(at).toISOString(), message: { role: 'assistant', usage: { output } } });
+  const old = reply('old', 9000, Date.now() - 60_000);
+  const [first, branched] = [reply('a', 100), reply('c', 3)];
+  const main = session(tracker, { file: '/s/a.jsonl', entries: [old, first] }); // Resumed.
   main.emit('session_start');
-  const fork = session(tracker, { kind: 'sub', id: 'Tan', file: path.join(dir, 'a/Tan.jsonl'), entries: [reply(before), reply(later)], startedAt });
+  assert.equal(tokens(tracker), 100);
+  const fork = session(tracker, { kind: 'sub', id: 'Tan', file: '/s/a/Tan.jsonl', entries: [old, first, reply('b', 20)] }); // From /tan.
   fork.emit('agent_start');
-  assert.equal(only(tracker).tokens, 200);
-  const file = [{ type: 'title' }, { type: 'session', timestamp: startedAt }, reply(before), reply(later)];
-  fs.mkdirSync(path.join(dir, 'a'));
-  fs.writeFileSync(path.join(dir, 'a/Tan.jsonl'), file.map((each) => JSON.stringify(each)).join('\n'));
-  const resumed = lone();
-  session(resumed, { file: path.join(dir, 'a.jsonl'), entries: [reply(before)] }).emit('session_start');
-  await until(() => only(resumed).tokens === 200, () => `200 tokens, still ${only(resumed).tokens}`);
-});
-
-test('includes the subagents of a resumed session', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'or-'));
-  const line = (entry) => `${JSON.stringify(entry)}\n`;
-  const reply = line({ type: 'message', message: { role: 'assistant', usage: { input: 10, output: 5, cacheWrite: 85, cacheRead: 1000 } } });
-  fs.mkdirSync(path.join(dir, 'a/W1'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'a/W1.jsonl'), line({ type: 'session' }) + reply + reply + '{"type":"message","usage"');
-  fs.writeFileSync(path.join(dir, 'a/W1/N.jsonl'), reply + line({ type: 'model_usage', usage: { input: 7 } }));
-  const tracker = lone();
-  const main = session(tracker, { file: path.join(dir, 'a.jsonl') });
-  main.emit('session_start');
-  await until(() => only(tracker).tokens === 307, () => `307 tokens, still ${only(tracker).tokens}`);
-  // Revived, so it reports its earlier messages too.
-  const worker = session(tracker, { kind: 'sub', id: 'W1', file: path.join(dir, 'a/W1.jsonl'), entries: [reply, reply].map((each) => JSON.parse(each)) });
-  worker.emit('agent_start');
-  worker.reply(0);
-  assert.equal(only(tracker).tokens, 1307);
-  main.set({ sessionId: 'other', file: path.join(dir, 'b.jsonl'), entries: [] });
+  assert.equal(tokens(tracker), 120);
+  main.set({ sessionId: 'branch', file: '/s/b.jsonl', entries: [old, first, branched] });
+  main.emit('session_branch');
+  assert.equal(tokens(tracker), 123, 'a branch adds only what is new');
+  main.set({ sessionId: 'new', file: '/s/c.jsonl', entries: [] });
   main.emit('session_switch');
-  assert.equal(only(tracker).tokens, 0);
+  assert.equal(tokens(tracker), 123, 'a new session goes on counting');
+  main.set({ sessionId: 'branch', file: '/s/b.jsonl', entries: [old, first, branched, reply('d', 1000)] });
+  main.emit('session_switch');
+  const second = session(tracker, { file: '/s/d.jsonl', sessionId: 'd' });
+  second.emit('session_start');
+  second.reply(1000);
+  assert.equal(tokens(tracker), 123 + 1000 + 2000);
+  second.emit('session_shutdown');
+  assert.equal(tokens(tracker), 3123, 'a closed session still counts');
 });
 
 test('follows a turn through background subagents without going idle', async () => {
@@ -258,7 +247,7 @@ test('leaves the advisor out of the subagents and copes with missing events', ()
   const advisor = session(tracker, { kind: 'sub', id: 'advisor' });
   advisor.emit('agent_start');
   advisor.reply(10);
-  assert.deepEqual([only(tracker).subagents, only(tracker).tokens], [0, 1010]);
+  assert.deepEqual([only(tracker).subagents, tokens(tracker)], [0, 1010]);
   main.set({ idle: true }); // Stopped without an event.
   for (let i = 0; i < 2; i++) tracker.beat();
   assert.equal(only(tracker).working, true, 'could be between two steps');
@@ -297,7 +286,7 @@ test('an error in the plugin never reaches omp', () => {
   main.emit('agent_start');
   other.emit('agent_start');
   other.reply(100);
-  assert.deepEqual(tracker.snapshot().map((each) => each.tokens), [0, 1100], 'one broken session leaves the others alone');
+  assert.equal(tokens(tracker), 1100, 'one broken session leaves the others alone');
   tracker.dataDir = '\0';
   for (const event of ['session_start', 'agent_start', 'turn_end', 'agent_end', 'session_shutdown', 'session_start']) main.emit(event);
   tracker.safely(() => tracker.beat());
@@ -347,6 +336,41 @@ test('shows one status for many omp processes, sessions and subagents', async (t
   assert.ok(pid);
   await until(() => !fs.existsSync(path.join(dataDir, 'daemon.lock')), 'the presence process to exit');
   assert.deepEqual(fs.readdirSync(path.join(dataDir, 'sessions')), []);
+});
+
+test('keeps one token count for all sessions, also after they end', async (t) => {
+  const { omp, seen, daemonPid, dataDir } = await world(t);
+  const details = (text) => until(() => seen.activities.at(-1)?.details === text, () => `"${text}", still "${seen.activities.at(-1)?.details}"`);
+  const start = async (sessionId) => {
+    const each = await omp();
+    each.tell('main', 'new', { file: `/s/${sessionId}.jsonl`, sessionId });
+    each.tell('main', 'emit', 'agent_start');
+    return each;
+  };
+  const a = await start('a');
+  a.tell('main', 'reply', 1000);
+  await details('Opus 5.6 Extra・2K tokens');
+  const b = await start('b');
+  b.tell('main', 'reply', 2000);
+  await details('Opus 5.6 Extra・5K tokens');
+  a.tell('main', 'reply', 3000); // Its last reply, right before it closes.
+  a.tell('main', 'emit', 'session_shutdown');
+  a.disconnect();
+  await details('Opus 5.6 Extra・9K tokens');
+  b.kill('SIGKILL');
+  const c = await start('c'); // While the status is still up.
+  c.tell('main', 'reply', 0);
+  await details('Opus 5.6 Extra・10K tokens');
+  assert.equal(seen.handshakes.length, 1);
+
+  c.tell('main', 'emit', 'session_shutdown'); // This process goes on, like an editor's.
+  await until(() => !daemonPid(), 'the presence process to exit');
+  assert.deepEqual(fs.readdirSync(path.join(dataDir, 'sessions')), []);
+  c.tell('next', 'new', { file: '/s/next.jsonl', sessionId: 'next' });
+  c.tell('next', 'emit', 'agent_start');
+  c.tell('next', 'reply', 500);
+  await details('Opus 5.6 Extra・1.5K tokens');
+  assert.equal(seen.handshakes.length, 2);
 });
 
 test('keeps within the update limit of Discord', async (t) => {

@@ -20,6 +20,7 @@ const log = (message) =>
   fs.appendFileSync(path.join(dataDir, 'daemon.log'), `${new Date().toISOString()} ${message}\n`);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const totals = new Map(); // Tokens of every omp process since the start, ended ones included.
 let discord;
 let shown;
 let sentAt = 0;
@@ -37,8 +38,13 @@ function openThreads(now) {
   tickedAt = now;
   const threads = [];
   for (const each of readProcesses(dataDir)) {
-    if (!isRunning(each.pid)) remove(each.file);
-    else if (now - Math.max(each.at, wokeAt) < SILENT_MS) {
+    const running = isRunning(each.pid);
+    const open = running && each.threads.length > 0 && now - Math.max(each.at, wokeAt) < SILENT_MS;
+    const key = `${each.pid} ${each.since}`;
+    // What ended before this status came on is not part of it.
+    if (open || totals.has(key)) totals.set(key, each.tokens ?? 0);
+    if (!running || !each.threads.length) remove(each.file);
+    if (open) {
       threads.push(...each.threads.map((thread) => ({ ...thread, clientId: each.clientId })));
     }
   }
@@ -80,7 +86,8 @@ async function update() {
 
   // One start time throughout, or Discord's timer would restart with every reconnection.
   start ??= Math.min(...threads.map((each) => each.startedAt));
-  const details = detailsText(thread);
+  const total = [...totals.values()].reduce((sum, tokens) => sum + tokens, 0);
+  const details = detailsText({ ...thread, tokens: thread.tokens ?? total });
   const state = stateText(threads);
   if (`${details}\n${state}` !== shown && Date.now() - sentAt >= SEND_GAP_MS) {
     discord.setActivity({

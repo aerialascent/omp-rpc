@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { loadModels, modelName } from './model.js';
 import { isClientId, readSettings } from './settings.js';
 import { defaultDataDir, lockIsFresh, processFile, readJson, remove, writeJson } from './state.js';
-import { SessionUsage, readSubagentFiles, sessionTokens } from './usage.js';
+import { Usage } from './usage.js';
 
 const { version: VERSION } = readJson(fileURLToPath(new URL('../package.json', import.meta.url)));
 const DAEMON = fileURLToPath(new URL('./daemon.js', import.meta.url));
@@ -17,6 +17,7 @@ const DAEMON = fileURLToPath(new URL('./daemon.js', import.meta.url));
 export class Tracker {
   threads = new Set(); // Open main sessions. Subagents belong to one of these.
   settings = { clientId: '' };
+  usage = new Usage(); // Of all sessions here, closed ones included.
 
   constructor({ dataDir = defaultDataDir(), beatMs = 3000, graceMs = 3000, tickMs = '' } = {}) {
     Object.assign(this, { dataDir, beatMs, graceMs, tickMs });
@@ -32,7 +33,7 @@ export class Tracker {
   }
 
   attach(pi) {
-    const agent = { pi, usage: new SessionUsage(), running: false };
+    const agent = { pi, running: false };
     const on = (event, handler) =>
       pi.on(event, (data, ctx) => {
         this.safely(() => {
@@ -47,7 +48,7 @@ export class Tracker {
 
     const opened = () => {
       this.refreshSettings(agent);
-      if (agent.isMain) this.openSession(agent);
+      if (agent.isMain) agent.thread.file = agent.ctx.sessionManager.getSessionFile();
     };
     on('session_start', opened);
     on('session_switch', opened);
@@ -89,8 +90,10 @@ export class Tracker {
       if (agent.isMain) {
         const now = Date.now();
         agent.thread = { main: agent, startedAt: now, idleSince: now, promptedAt: 0, inputAt: 0, turnStart: now, turnTokens: 0, agents: new Set([agent]) };
+        // Without a presence process there is no status, so the next one counts from zero.
+        if (!this.threads.size && !lockIsFresh(this.dataDir, VERSION)) this.usage = new Usage(now);
+        agent.thread.file = agent.ctx.sessionManager.getSessionFile();
         this.threads.add(agent.thread);
-        this.openSession(agent);
         this.startBeat();
       }
     }
@@ -100,28 +103,11 @@ export class Tracker {
       const owner = threads.find(({ file: main }) => main && file.startsWith(main.replace(/\.jsonl$/, path.sep)));
       agent.thread = owner ?? threads.sort((a, b) => b.working - a.working || b.turnStart - a.turnStart)[0];
       agent.thread?.agents.add(agent);
-      agent.subagents = agent.thread?.subagents;
     }
   }
 
-  // A main session shows another conversation from now on: a new, resumed or branched one.
-  openSession({ thread, ctx }) {
-    const id = ctx.sessionManager.getSessionId();
-    if (thread.sessionId === id) return;
-    const file = ctx.sessionManager.getSessionFile();
-    Object.assign(thread, { sessionId: id, file });
-    const subagents = (thread.subagents = new Map()); // Session file => tokens.
-    if (!file) return;
-    readSubagentFiles(file).then((found) => {
-      for (const [name, sum] of found) if (!subagents.has(name)) subagents.set(name, sum);
-      if (found.size) this.changed();
-    }, () => {});
-  }
-
   count(agent) {
-    const { sessionManager } = agent.ctx;
-    agent.usage.read(sessionManager, !agent.isMain);
-    if (!agent.isMain) agent.subagents?.set(sessionManager.getSessionFile() ?? agent, { ...agent.usage.own });
+    this.usage.read(agent.ctx.sessionManager, !agent.isMain);
   }
 
   // Brings `working`, the turn and the idle time up to date.
@@ -170,7 +156,7 @@ export class Tracker {
       return {
         model: this.safely(() => modelName(main.ctx.model, showCustomModels)),
         effort: this.safely(() => main.pi.getThinkingLevel()),
-        tokens: tokenCount === 'context' ? context || 0 : sessionTokens(main.usage, thread.subagents, tokenCount),
+        ...(tokenCount === 'context' && { tokens: context || 0 }), // Shown instead of the total.
         working: thread.working ?? false,
         subagents: thread.count,
         turnTokens: thread.turnTokens,
@@ -193,10 +179,13 @@ export class Tracker {
 
   publish() {
     const file = processFile(this.dataDir);
-    if (!this.threads.size) return remove(file);
-    if (!isClientId(this.settings.clientId)) return undefined;
-    writeJson(file, { pid: process.pid, at: Date.now(), clientId: this.settings.clientId, threads: this.snapshot() });
-    return this.startDaemon();
+    const { clientId, tokenCount } = this.settings;
+    // The presence process needs the final count of a process without sessions, and then removes its file.
+    if (!this.threads.size && !(isClientId(clientId) && lockIsFresh(this.dataDir, VERSION))) return remove(file);
+    if (!isClientId(clientId)) return undefined;
+    const threads = this.snapshot(); // Brings the count up to date too.
+    writeJson(file, { pid: process.pid, at: Date.now(), clientId, since: this.usage.since, tokens: this.usage.tokens(tokenCount), threads });
+    return threads.length ? this.startDaemon() : undefined;
   }
 
   // Shows that this process is alive, notices what events left out, and replaces a presence process

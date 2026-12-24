@@ -7,7 +7,8 @@ Discord profile:
     Opus 5.6 Extra・79.6K tokens
     Working・3.2K tokens
 
-The second line is the model, effort level and tokens used this session. The third line is one of:
+The second line is the model, effort level and tokens used by all sessions since the status came on. The third
+line is one of:
 
 | Status | Meaning |
 | --- | --- |
@@ -18,8 +19,10 @@ The second line is the model, effort level and tokens used this session. The thi
 | `Idle・10m 58s` | How long since any session was working. |
 
 All omp sessions on your computer share one status, whether they run in several terminal windows or in an
-editor. The second line describes the one you prompted last, leaving out idle ones while another is
-working. The status updates every few seconds and stays, as `Idle`, for as long as a session is open. It
+editor. The model and effort level are those of the one you prompted last, leaving out idle ones while
+another is working. The token count covers the same time as Discord's timer: sessions that have ended still
+count, and what a resumed session used before does not. It starts again from zero once the status has
+disappeared. The status updates every few seconds and stays, as `Idle`, for as long as a session is open. It
 disappears when they all end, or after a day without activity.
 
 ## Install
@@ -48,7 +51,7 @@ Set these with `omp plugin config set omp-rpc NAME VALUE`. They apply to session
 | Option | Values |
 | --- | --- |
 | `client_id` | Your Discord application ID. Required. The `OMP_RPC_CLIENT_ID` environment variable overrides it. |
-| `token_count` | The number on the second line. `session` (default) counts input, output and cache writes, subagents included. `total` adds cache reads, so it grows quickly. `context` is what is in the context window now. |
+| `token_count` | The number on the second line. `session` (default) counts the input, output and cache writes of all sessions, subagents included. `total` adds cache reads, so it grows quickly. `context` is what is in the context window of one session now. |
 | `show_custom_models` | `true` shows the names of models omp does not know, such as your own or your company's. By default they show as "Custom model". |
 
 To use another icon, change `ICON` in `src/daemon.js` to an https link to your image.
@@ -58,8 +61,8 @@ To use another icon, change `ICON` in `src/daemon.js` to an https link to your i
 Discord gets the model, effort level, token counts, working and idle time, and number of threads and
 subagents. Prompts, file names and project names are never sent.
 
-The plugin talks only to the Discord app on your computer. It takes these numbers from omp and its
-session files, and makes no network requests itself.
+The plugin talks only to the Discord app on your computer. It takes these numbers from omp, and
+makes no network requests itself.
 
 ## If nothing shows
 
